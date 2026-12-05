@@ -543,6 +543,93 @@ static int carries_tree_tag(pid_t pid, const char *tag) {
     return tagged;
 }
 #elif defined(__linux__)
+static int is_field_space(int c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
+// The /proc parsers below avoid the scanf family: no format string, explicit range checks.
+// Each moves *p past one whitespace-separated integer field, storing it when out isn't NULL.
+// 0 parsed, -1 missing, malformed or out of range. errno is left as it was found.
+static int stat_signed(const char **p, long long *out) {
+    int saved = errno;
+    char *end;
+    errno = 0;
+    long long value = strtoll(*p, &end, 10);
+    int bad = end == *p || errno == ERANGE;
+    errno = saved;
+    if (bad) {
+        return -1;
+    }
+    *p = end;
+    if (out != NULL) {
+        *out = value;
+    }
+    return 0;
+}
+
+static int stat_unsigned(const char **p, unsigned long long *out) {
+    int saved = errno;
+    char *end;
+    errno = 0;
+    unsigned long long value = strtoull(*p, &end, 10);
+    int bad = end == *p || errno == ERANGE;
+    errno = saved;
+    if (bad) {
+        return -1;
+    }
+    *p = end;
+    if (out != NULL) {
+        *out = value;
+    }
+    return 0;
+}
+
+// Reads the next whitespace-separated decimal from f, as the stdio "%ld" conversion did, a character at a
+// time so a long list never splits a number across buffers. 1 stored *out, 0 the next text isn't
+// a number, EOF at the end or on a read error (ferror tells which). A value too large for a long
+// saturates as glibc's conversion does, so callers still reject it as an impossible pid.
+static int read_long(FILE *f, long *out) {
+    int c;
+    do {
+        c = getc(f);
+    } while (c != EOF && is_field_space(c));
+    if (c == EOF) {
+        return EOF;
+    }
+    int negative = c == '-';
+    if (c == '-' || c == '+') {
+        c = getc(f);
+    }
+    if (c < '0' || c > '9') {
+        if (c != EOF) {
+            ungetc(c, f);
+        }
+        return 0;
+    }
+    unsigned long limit = negative ? (unsigned long)LONG_MAX + 1UL : (unsigned long)LONG_MAX;
+    unsigned long magnitude = 0;
+    int saturated = 0;
+    for (; c >= '0' && c <= '9'; c = getc(f)) {
+        unsigned long digit = (unsigned long)(c - '0');
+        if (saturated || magnitude > (limit - digit) / 10) {
+            saturated = 1;
+        } else {
+            magnitude = magnitude * 10 + digit;
+        }
+    }
+    if (c != EOF) {
+        ungetc(c, f);
+    }
+    if (saturated) {
+        *out = negative ? LONG_MIN : LONG_MAX;
+    } else if (negative) {
+        *out = magnitude == limit ? LONG_MIN : -(long)magnitude;
+    } else {
+        *out = (long)magnitude;
+    }
+    return 1;
+}
+
 static int read_row(pid_t pid, struct proc_row *row) {
     char path[32];
     snprintf(path, sizeof path, "/proc/%ld/stat", (long)pid);
@@ -567,15 +654,38 @@ static int read_row(pid_t pid, struct proc_row *row) {
     buf[got] = '\0';
     // comm may hold spaces or parens; the fields after the last ')' are fixed.
     const char *fields = strrchr(buf, ')');
-    char state;
-    int ppid;
-    int pgid;
-    long threads;
+    if (fields == NULL) {
+        return -1;
+    }
+    const char *p = fields + 1;
+    while (is_field_space((unsigned char)*p)) {
+        p++;
+    }
+    char state = *p;
+    if (state == '\0') {
+        return -1;
+    }
+    p++;
+    // Fields after comm (proc(5)): state, ppid, pgrp, session, tty_nr, tpgid; flags, minflt,
+    // cminflt, majflt, cmajflt, utime, stime (unsigned); cutime, cstime, priority, nice;
+    // num_threads, itrealvalue, starttime.
+    long long ppid;
+    long long pgid;
+    long long threads;
     unsigned long long start;
-    if (fields == NULL ||
-            sscanf(fields + 1,
-                " %c %d %d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %ld %*d %llu",
-                &state, &ppid, &pgid, &threads, &start) != 5) {
+    int bad = stat_signed(&p, &ppid) != 0 || stat_signed(&p, &pgid) != 0;
+    for (int i = 0; !bad && i < 3; i++) {
+        bad = stat_signed(&p, NULL) != 0;
+    }
+    for (int i = 0; !bad && i < 7; i++) {
+        bad = stat_unsigned(&p, NULL) != 0;
+    }
+    for (int i = 0; !bad && i < 4; i++) {
+        bad = stat_signed(&p, NULL) != 0;
+    }
+    bad = bad || stat_signed(&p, &threads) != 0 || stat_signed(&p, NULL) != 0 ||
+          stat_unsigned(&p, &start) != 0;
+    if (bad || ppid < INT_MIN || ppid > INT_MAX || pgid < INT_MIN || pgid > INT_MAX) {
         return -1;
     }
     row->pid = pid;
@@ -746,7 +856,7 @@ static int append_children(pid_t pid, pid_t **pids, size_t *n, size_t *capacity)
             continue;
         }
         long child;
-        while (result >= 0 && fscanf(children, "%ld", &child) == 1) {
+        while (result >= 0 && read_long(children, &child) == 1) {
             if (append_pid(pids, n, capacity, child) != 0) {
                 result = -1;
             }
@@ -1483,7 +1593,7 @@ static int reaper_has_only_watcher(const struct watcher *w) {
     }
     long child;
     int only_watcher = 1;
-    while (fscanf(children, "%ld", &child) == 1) {
+    while (read_long(children, &child) == 1) {
         if (child != (long)getpid()) {
             only_watcher = 0;
         }

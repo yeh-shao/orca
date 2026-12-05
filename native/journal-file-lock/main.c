@@ -19,6 +19,15 @@
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+/* Last, so its banned-API deprecations apply only to code below the system headers. */
+#include <strsafe.h>
+
+/* Joins a and b into out without a format string. 0 when the result would not fit, as when
+   swprintf reported truncation, so every caller keeps its existing failure path. */
+static int join_name(wchar_t *out, size_t capacity, const wchar_t *a, const wchar_t *b) {
+  return SUCCEEDED(StringCchCopyW(out, capacity, a)) &&
+         SUCCEEDED(StringCchCatW(out, capacity, b));
+}
 
 /* Returns 1 for "retire <bytes>", storing the WAL size the caller absorbed. */
 static int read_command(unsigned long long *wal) {
@@ -39,7 +48,7 @@ static int read_command(unsigned long long *wal) {
 /* A companion may be absent; a WAL is removed only at exactly the size the caller absorbed. */
 static int companion_ok(const wchar_t *main, const wchar_t *suffix, long long size) {
   wchar_t name[32768];
-  if (swprintf(name, 32768, L"%ls%ls", main, suffix) < 0) return 0;
+  if (!join_name(name, 32768, main, suffix)) return 0;
   WIN32_FILE_ATTRIBUTE_DATA data;
   if (!GetFileAttributesExW(name, GetFileExInfoStandard, &data)) {
     return GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND;
@@ -52,7 +61,7 @@ static int companion_ok(const wchar_t *main, const wchar_t *suffix, long long si
 
 static int remove_companion(const wchar_t *main, const wchar_t *suffix) {
   wchar_t name[32768];
-  if (swprintf(name, 32768, L"%ls%ls", main, suffix) < 0) return 0;
+  if (!join_name(name, 32768, main, suffix)) return 0;
   return DeleteFileW(name) || GetLastError() == ERROR_FILE_NOT_FOUND;
 }
 
@@ -98,7 +107,7 @@ int wmain(int argc, wchar_t **argv) {
   /* A rollback journal of any size means an interrupted transaction: keep everything. */
   {
     wchar_t rollback[32768];
-    if (swprintf(rollback, 32768, L"%ls-journal", argv[1]) < 0 ||
+    if (!join_name(rollback, 32768, argv[1], L"-journal") ||
         GetFileAttributesW(rollback) != INVALID_FILE_ATTRIBUTES ||
         !companion_ok(argv[1], L"-wal", (long long)wal) || !companion_ok(argv[1], L"-shm", -1)) {
       CloseHandle(file); return 7;
