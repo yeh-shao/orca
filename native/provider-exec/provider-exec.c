@@ -770,10 +770,15 @@ static struct proc_row *read_tree_table(pid_t reaper, size_t *count, int *no_lis
     table_has_hidden_row = 0;
     char path[64];
     snprintf(path, sizeof path, "/proc/%ld/task/%ld/children", (long)reaper, (long)reaper);
-    if (access(path, R_OK) != 0) {
+    // Probe by opening rather than access(): access() checks the path, and the reads below
+    // reopen it, so a check-then-use gap sat between them. Opening once settles readability
+    // with the same errno meaning as before; the walk below still tolerates a list that vanishes.
+    FILE *probe = fopen(path, "re");
+    if (probe == NULL) {
         *no_lists = errno == ENOENT;
         return NULL;
     }
+    fclose(probe);
     pid_t *pids = NULL;
     size_t n = 0;
     size_t capacity = 0;
