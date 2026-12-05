@@ -2073,7 +2073,8 @@ static _Noreturn void run_leader(struct watcher *watcher, char *command[]) {
     // Random, so no unrelated process can carry it by deriving it from public process data.
     unsigned char nonce[16];
     arc4random_buf(nonce, sizeof nonce);
-    int tag_length = snprintf(watcher->tree_tag, sizeof watcher->tree_tag, TREE_TAG_NAME "=");
+    // A literal "%s" format keeps the tag text out of the format position (CERT FIO30-C).
+    int tag_length = snprintf(watcher->tree_tag, sizeof watcher->tree_tag, "%s", TREE_TAG_NAME "=");
     for (size_t i = 0; i < sizeof nonce; i++) {
         tag_length += snprintf(watcher->tree_tag + tag_length,
                                sizeof watcher->tree_tag - (size_t)tag_length, "%02x", nonce[i]);
