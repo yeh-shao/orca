@@ -156,6 +156,63 @@ static int set_cloexec(int fd, int enabled) {
     return fcntl(fd, F_SETFD, flags);
 }
 
+extern char **environ;
+
+// Runs file with argv as execvp did, with two deliberate differences that close command-path
+// hijacks (CWE-78/CWE-426/CWE-427):
+// - A bare name is looked up only in PATH's absolute directories. execvp also tried empty and
+//   relative entries ("", ".", "bin"), which resolve against the working directory.
+// - No /bin/sh retry for a file without a #! line (glibc's ENOEXEC fallback). #! scripts still run.
+// A name with a slash runs as given. PATH is read from environ at call time, so a variable set just
+// before (the macOS tree tag) still reaches the child; it defaults to /usr/bin:/bin when unset.
+// Uses only the stack, so it is safe between fork and exec. Returns only on failure, with errno as
+// execvp set it: EACCES if any candidate was refused, ENOENT if none exists, else the first other
+// error.
+static void exec_resolved(const char *file, char *const argv[]) {
+    if (file[0] == '\0') {
+        errno = ENOENT;
+        return;
+    }
+    if (strchr(file, '/') != NULL) {
+        execve(file, argv, environ);
+        return;
+    }
+    const char *search = "/usr/bin:/bin";
+    for (char **entry = environ; entry != NULL && *entry != NULL; entry++) {
+        if (strncmp(*entry, "PATH=", 5) == 0) {
+            search = *entry + 5;
+            break;
+        }
+    }
+    int refused = 0;
+    const char *segment = search;
+    for (;;) {
+        const char *end = segment;
+        while (*end != '\0' && *end != ':') {
+            end++;
+        }
+        if (end > segment && segment[0] == '/') {
+            char candidate[PATH_MAX];
+            int written = snprintf(candidate, sizeof candidate, "%.*s/%s", (int)(end - segment),
+                                   segment, file);
+            if (written > 0 && (size_t)written < sizeof candidate) {
+                execve(candidate, argv, environ);
+                if (errno == EACCES) {
+                    refused = 1;
+                } else if (errno != ENOENT && errno != ENOTDIR && errno != ESTALE &&
+                           errno != ENODEV && errno != ETIMEDOUT) {
+                    return;
+                }
+            }
+        }
+        if (*end == '\0') {
+            break;
+        }
+        segment = end + 1;
+    }
+    errno = refused ? EACCES : ENOENT;
+}
+
 #if defined(__linux__)
 #ifndef CLOSE_RANGE_CLOEXEC
 #define CLOSE_RANGE_CLOEXEC (1U << 2)
@@ -211,7 +268,7 @@ static int exec_without_inherited_fds(char *argv[]) {
         fputs("orca-provider-exec: could not close inherited descriptors\n", stderr);
         return EXIT_BOOTSTRAP;
     }
-    execvp(argv[0], argv);
+    exec_resolved(argv[0], argv);
     fprintf(stderr, "orca-provider-exec: exec %s failed: %s\n", argv[0], strerror(errno));
     return EXIT_EXEC_FAILED;
 }
@@ -2127,7 +2184,7 @@ static _Noreturn void run_leader(struct watcher *watcher, char *command[]) {
     }
 #endif
 
-    execvp(command[0], command);
+    exec_resolved(command[0], command);
     int error = errno;
     signal(SIGPIPE, SIG_IGN);
     length = snprintf(status, sizeof status, "{\"errno\":%d}\n", error);
