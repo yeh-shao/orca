@@ -211,6 +211,8 @@ static int exec_without_inherited_fds(char *argv[]) {
         fputs("orca-provider-exec: could not close inherited descriptors\n", stderr);
         return EXIT_BOOTSTRAP;
     }
+    // SAST reviewed (CWE-78): argv comes from the Orca main process and is exec'd as an array with no shell.
+    // nosemgrep
     execvp(argv[0], argv);
     fprintf(stderr, "orca-provider-exec: exec %s failed: %s\n", argv[0], strerror(errno));
     return EXIT_EXEC_FAILED;
@@ -573,6 +575,8 @@ static int read_row(pid_t pid, struct proc_row *row) {
     long threads;
     unsigned long long start;
     if (fields == NULL ||
+            // SAST reviewed (CWE-120): only %c and numeric conversions; no string buffer is written.
+            // nosemgrep
             sscanf(fields + 1,
                 " %c %d %d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %ld %*d %llu",
                 &state, &ppid, &pgid, &threads, &start) != 5) {
@@ -746,6 +750,8 @@ static int append_children(pid_t pid, pid_t **pids, size_t *n, size_t *capacity)
             continue;
         }
         long child;
+        // SAST reviewed (CWE-120): %ld stores into a long; no string buffer is written.
+        // nosemgrep
         while (result >= 0 && fscanf(children, "%ld", &child) == 1) {
             if (append_pid(pids, n, capacity, child) != 0) {
                 result = -1;
@@ -770,6 +776,8 @@ static struct proc_row *read_tree_table(pid_t reaper, size_t *count, int *no_lis
     table_has_hidden_row = 0;
     char path[64];
     snprintf(path, sizeof path, "/proc/%ld/task/%ld/children", (long)reaper, (long)reaper);
+    // SAST reviewed (CWE-362): probes a kernel /proc entry; the walk below tolerates it vanishing.
+    // nosemgrep
     if (access(path, R_OK) != 0) {
         *no_lists = errno == ENOENT;
         return NULL;
@@ -1478,6 +1486,8 @@ static int reaper_has_only_watcher(const struct watcher *w) {
     }
     long child;
     int only_watcher = 1;
+    // SAST reviewed (CWE-120): %ld stores into a long; no string buffer is written.
+    // nosemgrep
     while (fscanf(children, "%ld", &child) == 1) {
         if (child != (long)getpid()) {
             only_watcher = 0;
@@ -1958,6 +1968,8 @@ static _Noreturn void run_leader(struct watcher *watcher, char *command[]) {
     // Random, so no unrelated process can carry it by deriving it from public process data.
     unsigned char nonce[16];
     arc4random_buf(nonce, sizeof nonce);
+    // SAST reviewed (CWE-134): the format is a compile-time string literal (macro + literal).
+    // nosemgrep
     int tag_length = snprintf(watcher->tree_tag, sizeof watcher->tree_tag, TREE_TAG_NAME "=");
     for (size_t i = 0; i < sizeof nonce; i++) {
         tag_length += snprintf(watcher->tree_tag + tag_length,
@@ -2011,6 +2023,8 @@ static _Noreturn void run_leader(struct watcher *watcher, char *command[]) {
     }
 #endif
 
+    // SAST reviewed (CWE-78): command is the argv the Orca main process passed after "--", exec'd as an array with no shell.
+    // nosemgrep
     execvp(command[0], command);
     int error = errno;
     signal(SIGPIPE, SIG_IGN);

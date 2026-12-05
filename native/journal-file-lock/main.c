@@ -39,6 +39,8 @@ static int read_command(unsigned long long *wal) {
 /* A companion may be absent; a WAL is removed only at exactly the size the caller absorbed. */
 static int companion_ok(const wchar_t *main, const wchar_t *suffix, long long size) {
   wchar_t name[32768];
+  // SAST reviewed (CWE-120): bounded by the buffer size; a negative return (truncation) fails.
+  // nosemgrep
   if (swprintf(name, 32768, L"%ls%ls", main, suffix) < 0) return 0;
   WIN32_FILE_ATTRIBUTE_DATA data;
   if (!GetFileAttributesExW(name, GetFileExInfoStandard, &data)) {
@@ -52,6 +54,8 @@ static int companion_ok(const wchar_t *main, const wchar_t *suffix, long long si
 
 static int remove_companion(const wchar_t *main, const wchar_t *suffix) {
   wchar_t name[32768];
+  // SAST reviewed (CWE-120): bounded by the buffer size; a negative return (truncation) fails.
+  // nosemgrep
   if (swprintf(name, 32768, L"%ls%ls", main, suffix) < 0) return 0;
   return DeleteFileW(name) || GetLastError() == ERROR_FILE_NOT_FOUND;
 }
@@ -98,6 +102,8 @@ int wmain(int argc, wchar_t **argv) {
   /* A rollback journal of any size means an interrupted transaction: keep everything. */
   {
     wchar_t rollback[32768];
+    // SAST reviewed (CWE-120): bounded by the buffer size; a negative return (truncation) fails.
+    // nosemgrep
     if (swprintf(rollback, 32768, L"%ls-journal", argv[1]) < 0 ||
         GetFileAttributesW(rollback) != INVALID_FILE_ATTRIBUTES ||
         !companion_ok(argv[1], L"-wal", (long long)wal) || !companion_ok(argv[1], L"-shm", -1)) {
